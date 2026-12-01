@@ -1,0 +1,172 @@
+import json
+import sys
+import time
+from collections.abc import Callable
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+
+from lib.ansi import ansi
+
+InputLoader = Callable[[Path], str]
+TimingsStore = dict[str, dict[str, float]]
+
+
+def clear_screen() -> None:
+  if sys.stdout.isatty():
+    print("\033[2J", end="", flush=True)
+
+
+def run_ms(fn: Callable[..., object], *args: object) -> tuple[object, float]:
+  start = time.perf_counter()
+  result = fn(*args)
+  elapsed_ms = (time.perf_counter() - start) * 1_000
+  return result, elapsed_ms
+
+
+def load_timings(timings_path: Path) -> TimingsStore:
+  if not timings_path.exists():
+    return {}
+  try:
+    data = json.loads(timings_path.read_text(encoding="utf-8"))
+    if isinstance(data, dict):
+      return {
+        str(k): {str(fn): float(ms) for fn, ms in v.items()}
+        for k, v in data.items()
+        if isinstance(v, dict)
+      }
+  except (OSError, ValueError, TypeError):
+    pass
+  return {}
+
+
+def save_timings(timings_path: Path, timings: TimingsStore) -> None:
+  timings_path.parent.mkdir(parents=True, exist_ok=True)
+  timings_path.write_text(json.dumps(timings, indent=2) + "\n", encoding="utf-8")
+
+
+def format_delta(current_ms: float, prev_ms: float | None) -> str:
+  if prev_ms is None:
+    return str(ansi.dim("(new)"))
+
+  diff = current_ms - prev_ms
+  if abs(diff) < 0.001:
+    return str(ansi.dim("(+0.000 ms)"))
+  if diff < 0:
+    return str(ansi.green(f"({diff:+.3f} ms)"))
+  return str(ansi.red(f"({diff:+.3f} ms)"))
+
+
+def load_module(py_file: Path, src_dir: Path):
+  rel = py_file.relative_to(src_dir).with_suffix("")
+  mod_name = "aoc_watch_" + "_".join(rel.parts)
+  spec = spec_from_file_location(mod_name, py_file)
+  if spec is None or spec.loader is None:
+    raise ImportError(f"Could not load spec for {py_file}")
+  module = module_from_spec(spec)
+  spec.loader.exec_module(module)
+  return module
+
+
+def snapshot(src_dir: Path) -> dict[Path, int]:
+  if not src_dir.exists():
+    return {}
+  return {
+    p: p.stat().st_mtime_ns
+    for p in src_dir.rglob("*.py")
+    if p.name != "__init__.py" and "__pycache__" not in p.parts
+  }
+
+
+def latest_file(snap: dict[Path, int], src_dir: Path) -> Path | None:
+  files = snap if snap else snapshot(src_dir)
+  if not files:
+    return None
+  return max(files.items(), key=lambda item: item[1])[0]
+
+
+def run_file(
+  py_file: Path,
+  root_dir: Path | None = None,
+  src_dir: Path | None = None,
+  timings_path: Path | None = None,
+  input_loader: InputLoader | None = None,
+) -> None:
+  clear_screen()
+
+  root = (root_dir or Path.cwd()).resolve()
+  src = (src_dir or (root / "src")).resolve()
+  timings_file = (timings_path or (root / "bin" / "timings.json")).resolve()
+  label = str(py_file.relative_to(root))
+
+  try:
+    module = load_module(py_file, src)
+  except Exception as exc:  # noqa: BLE001
+    print(f"[{ansi.cyan(label)}] {ansi.red('Import/load error')}: {exc}")
+    return
+
+  data = input_loader(py_file) if input_loader is not None else ""
+  timings = load_timings(timings_file)
+  file_timings = timings.setdefault(label, {})
+
+  for fn_name in ("part_1", "part_2"):
+    fn = getattr(module, fn_name, None)
+    if not callable(fn):
+      continue
+
+    try:
+      out, ms = run_ms(fn, data)
+    except TypeError:
+      out, ms = run_ms(fn)
+    except Exception as exc:  # noqa: BLE001
+      print(f"[{ansi.cyan(label)}] {fn_name} {ansi.red('failed')}: {exc}")
+      continue
+
+    prev_ms = file_timings.get(fn_name)
+    delta_str = format_delta(ms, prev_ms)
+    file_timings[fn_name] = round(ms, 4)
+
+    print(
+      f"[{ansi.cyan(label)}] {fn_name}: {ansi.bold(repr(out))} "
+      f"({ms:.3f} ms) {delta_str}"
+    )
+
+  save_timings(timings_file, timings)
+
+
+def watch(
+  poll_interval: float = 0.25,
+  input_loader: InputLoader | None = None,
+  timings_path: Path | None = None,
+) -> None:
+  root = Path.cwd().resolve()
+  src = root / "src"
+  timings_file = timings_path or (root / "bin" / "timings.json")
+  seen = snapshot(src)
+  latest = latest_file(seen, src)
+
+  if latest is not None:
+    run_file(latest, root, src, timings_file, input_loader)
+  else:
+    clear_screen()
+
+  print(
+    ansi.dim(f"Watching {src.relative_to(root)}/ for latest edit (Ctrl+C to stop)..."))
+
+  try:
+    while True:
+      time.sleep(poll_interval)
+      current = snapshot(src)
+      changed = [
+        (path, mtime) for path, mtime in current.items() if seen.get(path) != mtime
+      ]
+      if changed:
+        newest_path, _ = max(changed, key=lambda item: item[1])
+        run_file(newest_path, root, src, timings_file, input_loader)
+        print(
+          ansi.dim(
+            f"Watching {src.relative_to(root)}/ for latest edit (Ctrl+C to stop)..."
+          )
+        )
+      seen = current
+  except KeyboardInterrupt:
+    print(f"\n{ansi.yellow('Stopped watching.')}")
