@@ -1,0 +1,6 @@
+# files
+.env
+
+# folders/paths
+__pycache__
+bin
