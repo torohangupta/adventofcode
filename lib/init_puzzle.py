@@ -43,7 +43,7 @@ from pathlib import Path
 # -----------------------------------------------
 
 # INITS / PUZZLE SCOPED VARS --------------------
-input = Path("./bin/y{year}/input_d{day}.txt").read_text(encoding="utf-8")
+input = Path("./bin/y{year}/input_d{day}.txt").read_text(encoding="utf-8").split("\n")
 
 # -----------------------------------------------
 
