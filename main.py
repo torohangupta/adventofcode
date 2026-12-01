@@ -15,20 +15,28 @@ sys.stdout.write("\033[2J")
 sys.stdout.flush()
 
 load_env()
+
+
+red_green_underline = (ansi.red("~") + ansi.green("~"))*30
 # -----------------------------------------------
 
 
-def new_puzzle() -> None:
+def new_puzzle() -> str:
   date_est = datetime.now(ZoneInfo("America/New_York"))
 
   day_select = input(
-    f"Would you like to start today's ({date_est.strftime('%m/%d/%y')}) puzzle? {ansi.dim('(y/n, or enter to continue)')}: "
+    f"\n{red_green_underline}\n"
+    f"\n\nWould you like to...\n      {ansi.dim('[y]')} Start today's puzzle ({ansi.blue(date_est.strftime('%m/%d/%y'))})\n  {ansi.dim('[enter]')} Start an older puzzle"
+        f"\n\n{ansi.dim('[y] to create new, [enter] to continue working')}: "
+    # f"Would you like to start today's ({date_est.strftime('%m/%d/%y')}) puzzle?\n{ansi.dim('(y/n, or enter to continue)')}: "
   )
 
   if day_select == "" or day_select == "y":
     # specific day not selected
     if date_est.month != 12:
-      return print(ansi.red("Error: Advent of Code is only available in December!"))
+      return ansi.red("Error: Advent of Code is only available in December!")
+    else:
+      return init_puzzle(date_est.year, date_est.day)
 
   else:
     # get puzzle date
@@ -36,20 +44,22 @@ def new_puzzle() -> None:
     d = int(input("D: "))
     y = int(input("Y: "))
 
-    init_response = init_puzzle(y, d)
-    print(init_response)
+    return init_puzzle(y, d)
 
 
 def startup() -> None:
   start_select = input(
-    f"🛷 🦌 🔔 🎁 ⛄ 🤶 🎅 🎄 {ansi.green('Welcome!')} 🎄 🎅 🤶 ⛄ 🎁 🔔 🦌 🛷"
-    "\n\nWould you like to start on a new puzzle or continue with an existing one?"
-    f"\n   {ansi.dim('[y] to create new, [enter] to continue working')}: "
+    f"🛷 🦌 🔔 🎁 ⛄ 🤶 🎅 🎄   {ansi.green('Welcome!')}   🎄 🎅 🤶 ⛄ 🎁 🔔 🦌 🛷"
+    f"\n{red_green_underline}"
+    f"\n\nWould you like to...\n      {ansi.dim('[y]')} Start on a new puzzle\n  {ansi.dim('[enter]')} Continue working on an existing puzzle"
+    f"\n\n{ansi.dim('[y] to create new, [enter] to continue working')}: "
   )
 
   if start_select == "y":
-    new_puzzle()
-  watch()
+    response = new_puzzle()
+    print(f"\n{red_green_underline}\n\n\n{response}\n\n{red_green_underline}")
+    # a = input("bring watching?")
+    # watch()
 
 
 startup()

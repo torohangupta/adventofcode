@@ -84,10 +84,9 @@ def part_2() -> int:
 def init_puzzle(year: int, day: int) -> str:
   try:
     create_files(year, day)
+    return f"Successfully created {ansi.dim(f"./bin/y{year}/input_d{day}.txt")}!\nSuccessfully created {ansi.dim(f"./src/y{year}/d{day}.py")}!"
 
   except FileExistsError:
-    return f"{ansi.yellow('WARNING')}: Files for {day} December {year} already exist!"
+    return f"{ansi.yellow('WARNING')}: Files for 12/{day}/{year} already exist!"
   except RuntimeError:
-    return f"{ansi.yellow('WARNING')}: There was a problem getting the input files for {day} December {year}. Maybe it doesn't exist?"
-
-  return f"{ansi.green('INFO')}: Success! Created files for {day} December {year}!"
+    return f"{ansi.yellow('WARNING')}: There was a problem getting the input files for 12/{day}/{year}. Maybe the puzzle doesn't exist?"
