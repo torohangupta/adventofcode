@@ -69,6 +69,8 @@ def startup() -> None:
       watch()
     else:
       return
+  else:
+    watch()
 
 
 startup()

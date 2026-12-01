@@ -1,3 +1,4 @@
+import inspect
 import json
 import sys
 import time
@@ -13,7 +14,7 @@ TimingsStore = dict[str, dict[str, float]]
 
 def clear_screen() -> None:
   if sys.stdout.isatty():
-    print("\033[2J", end="", flush=True)
+    print("\033[2J\033[H", end="", flush=True)
 
 
 def run_ms(fn: Callable[..., object], *args: object) -> tuple[object, float]:
@@ -40,8 +41,11 @@ def load_timings(timings_path: Path) -> TimingsStore:
 
 
 def save_timings(timings_path: Path, timings: TimingsStore) -> None:
-  timings_path.parent.mkdir(parents=True, exist_ok=True)
-  timings_path.write_text(json.dumps(timings, indent=2) + "\n", encoding="utf-8")
+  try:
+    timings_path.parent.mkdir(parents=True, exist_ok=True)
+    timings_path.write_text(json.dumps(timings, indent=2) + "\n", encoding="utf-8")
+  except OSError as exc:
+    print(f"{ansi.yellow('Warning: could not save timings')}: {exc}")
 
 
 def format_delta(current_ms: float, prev_ms: float | None) -> str:
@@ -67,14 +71,37 @@ def load_module(py_file: Path, src_dir: Path):
   return module
 
 
+def accepts_input(fn: Callable[..., object]) -> bool:
+  try:
+    sig = inspect.signature(fn)
+  except (TypeError, ValueError):
+    return False
+
+  for param in sig.parameters.values():
+    if param.kind in (
+      inspect.Parameter.POSITIONAL_ONLY,
+      inspect.Parameter.POSITIONAL_OR_KEYWORD,
+      inspect.Parameter.VAR_POSITIONAL,
+    ):
+      return True
+  return False
+
+
 def snapshot(src_dir: Path) -> dict[Path, int]:
   if not src_dir.exists():
     return {}
-  return {
-    p: p.stat().st_mtime_ns
-    for p in src_dir.rglob("*.py")
-    if p.name != "__init__.py" and "__pycache__" not in p.parts
-  }
+  result: dict[Path, int] = {}
+  try:
+    for p in src_dir.rglob("*.py"):
+      if p.name == "__init__.py" or "__pycache__" in p.parts:
+        continue
+      try:
+        result[p] = p.stat().st_mtime_ns
+      except OSError:
+        continue
+  except OSError:
+    return result
+  return result
 
 
 def latest_file(snap: dict[Path, int], src_dir: Path) -> Path | None:
@@ -96,7 +123,11 @@ def run_file(
   root = (root_dir or Path.cwd()).resolve()
   src = (src_dir or (root / "src")).resolve()
   timings_file = (timings_path or (root / "bin" / "timings.json")).resolve()
-  label = str(py_file.relative_to(root))
+
+  try:
+    label = str(py_file.relative_to(root))
+  except ValueError:
+    label = str(py_file)
 
   try:
     module = load_module(py_file, src)
@@ -104,9 +135,17 @@ def run_file(
     print(f"[{ansi.cyan(label)}] {ansi.red('Import/load error')}: {exc}")
     return
 
-  data = input_loader(py_file) if input_loader is not None else ""
+  data = ""
+  if input_loader is not None:
+    try:
+      data = input_loader(py_file)
+    except Exception as exc:  # noqa: BLE001
+      print(f"[{ansi.cyan(label)}] {ansi.red('Input loader error')}: {exc}")
+      data = ""
+
   timings = load_timings(timings_file)
   file_timings = timings.setdefault(label, {})
+  updated = False
 
   for fn_name in ("part_1", "part_2"):
     fn = getattr(module, fn_name, None)
@@ -114,23 +153,26 @@ def run_file(
       continue
 
     try:
-      out, ms = run_ms(fn, data)
-    except TypeError:
-      out, ms = run_ms(fn)
+      if accepts_input(fn):
+        out, ms = run_ms(fn, data)
+      else:
+        out, ms = run_ms(fn)
     except Exception as exc:  # noqa: BLE001
-      print(f"[{ansi.cyan(label)}] {fn_name} {ansi.red('failed')}: {exc}")
+      print(f"[{ansi.cyan(label)}] {fn_name} {ansi.red('failed')}\n {ansi.dim(str(exc))}\n")
       continue
 
     prev_ms = file_timings.get(fn_name)
     delta_str = format_delta(ms, prev_ms)
     file_timings[fn_name] = round(ms, 4)
+    updated = True
 
     print(
       f"[{ansi.cyan(label)}] {fn_name}: {ansi.bold(repr(out))} "
-      f"({ms:.3f} ms) {delta_str}"
+      f"({ms:.3f} ms) {delta_str}\n"
     )
 
-  save_timings(timings_file, timings)
+  if updated:
+    save_timings(timings_file, timings)
 
 
 def watch(
@@ -145,28 +187,37 @@ def watch(
   latest = latest_file(seen, src)
 
   if latest is not None:
-    run_file(latest, root, src, timings_file, input_loader)
+    try:
+      run_file(latest, root, src, timings_file, input_loader)
+    except Exception as exc:  # noqa: BLE001
+      print(f"{ansi.red('Run error')}: {exc}")
   else:
     clear_screen()
 
   print(
-    ansi.dim(f"Watching {src.relative_to(root)}/ for latest edit (Ctrl+C to stop)..."))
+    ansi.dim(f"Watching {src.relative_to(root)}/ for latest edit (Ctrl+C to stop)...")
+  )
 
   try:
     while True:
       time.sleep(poll_interval)
-      current = snapshot(src)
-      changed = [
-        (path, mtime) for path, mtime in current.items() if seen.get(path) != mtime
-      ]
-      if changed:
-        newest_path, _ = max(changed, key=lambda item: item[1])
-        run_file(newest_path, root, src, timings_file, input_loader)
-        print(
-          ansi.dim(
-            f"Watching {src.relative_to(root)}/ for latest edit (Ctrl+C to stop)..."
+      try:
+        current = snapshot(src)
+        changed = [
+          (path, mtime)
+          for path, mtime in current.items()
+          if seen.get(path) != mtime
+        ]
+        if changed:
+          newest_path, _ = max(changed, key=lambda item: item[1])
+          run_file(newest_path, root, src, timings_file, input_loader)
+          print(
+            ansi.dim(
+              f"Watching {src.relative_to(root)}/ for latest edit (Ctrl+C to stop)..."
+            )
           )
-        )
-      seen = current
+        seen = current
+      except Exception as exc:  # noqa: BLE001
+        print(f"{ansi.red('Watcher error')}: {exc}")
   except KeyboardInterrupt:
     print(f"\n{ansi.yellow('Stopped watching.')}")
