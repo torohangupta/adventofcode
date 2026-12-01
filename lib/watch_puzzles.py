@@ -2,6 +2,7 @@ import inspect
 import json
 import sys
 import time
+import traceback
 from collections.abc import Callable
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
@@ -14,7 +15,7 @@ TimingsStore = dict[str, dict[str, float]]
 
 def clear_screen() -> None:
   if sys.stdout.isatty():
-    print("\033[2J\033[H", end="", flush=True)
+    print("\033[2J", end="", flush=True)
 
 
 def run_ms(fn: Callable[..., object], *args: object) -> tuple[object, float]:
@@ -58,6 +59,37 @@ def format_delta(current_ms: float, prev_ms: float | None) -> str:
   if diff < 0:
     return str(ansi.green(f"({diff:+.3f} ms)"))
   return str(ansi.red(f"({diff:+.3f} ms)"))
+
+
+def format_traceback(
+  exc: BaseException,
+  limit: int = 3,
+  root_dir: Path | None = None,
+) -> str:
+  tb = exc.__traceback__
+  if tb is None:
+    return f"{type(exc).__name__}: {exc}"
+
+  frames = traceback.extract_tb(tb)
+  if not frames:
+    return f"{type(exc).__name__}: {exc}"
+
+  selected = frames[-limit:] if limit > 0 else frames
+  root = root_dir.resolve() if root_dir is not None else None
+
+  lines: list[str] = []
+  for frame in selected:
+    path_str = frame.filename
+    if root is not None:
+      try:
+        path_str = str(Path(frame.filename).resolve().relative_to(root))
+      except ValueError:
+        pass
+    code = (frame.line or "").strip()
+    lines.append(f"  {path_str}:{frame.lineno} in {frame.name} -> {code}")
+
+  lines.append(f"  {type(exc).__name__}: {exc}")
+  return "\n".join(lines)
 
 
 def load_module(py_file: Path, src_dir: Path):
@@ -158,7 +190,9 @@ def run_file(
       else:
         out, ms = run_ms(fn)
     except Exception as exc:  # noqa: BLE001
-      print(f"[{ansi.cyan(label)}] {fn_name} {ansi.red('failed')}\n {ansi.dim(str(exc))}\n")
+      print(
+        f"[{ansi.cyan(label)}] {fn_name} {ansi.red('failed')}\n {ansi.dim(str(exc))}\n{ansi.dim(format_traceback(exc))}\n\n"
+      )
       continue
 
     prev_ms = file_timings.get(fn_name)
@@ -204,9 +238,7 @@ def watch(
       try:
         current = snapshot(src)
         changed = [
-          (path, mtime)
-          for path, mtime in current.items()
-          if seen.get(path) != mtime
+          (path, mtime) for path, mtime in current.items() if seen.get(path) != mtime
         ]
         if changed:
           newest_path, _ = max(changed, key=lambda item: item[1])
